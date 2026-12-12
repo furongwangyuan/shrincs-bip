@@ -1,0 +1,16 @@
+SHA-256  13a06f1c82d2de773671c2d364a62933330be3046207370971a74854eaad9d63  SHRINCS-修订复验包.zip
+Manifest OK, 278 files
+Compatibility logs OK, 3 optional runs, OpenSSL log, 56 + 59 tests, 5 fingerprints
+Context records OK, 512 + 40 cases, 64-row replay, 12 edge comparisons, 6 cost points
+Vector records OK, 19 + 2 cases, both profiles, 137 distinct negatives, 0xffff fixture
+Script records OK, 2 x 256 indicators and leaves, 16 block acceptances, 16 policy rejections
+State records OK, 3 interpreter series, Merkle roots, reservations and 20 cache fixtures
+Patch records OK, WOTS 60 tests, 9 patched Makefile invocations and unchanged build outputs
+PASS. These are offline consistency checks on the preserved evidence.
+
+从最终 ZIP 再次解压后的独立复跑
+Makefile 基线 6 组、修订后 9 组调用全部通过。
+WOTS 独立复算输出逐字节一致。
+Merkle 证明完成 28 个位置、56 次根比较。
+wal 共 8 个客户端，4 份有状态和 4 份无状态签名通过，重开后状态为 exhausted。
+delete 共 8 个客户端，4 份有状态和 4 份无状态签名通过，重开后状态为 exhausted。

@@ -1,0 +1,54 @@
+--- a/Makefile
++++ b/Makefile
+@@ -1,32 +1,39 @@
+ PYTHON       ?= python3
++PYTHON_ARGS  ?=
+ MYPY         ?= mypy
+ MYPY_TARGETS ?= impl tests
+ ARGS         ?=
++
++# Quote a literal executable path containing whitespace. Preserve existing
++# commands such as PYTHON='python3 -B' and previously shell-quoted paths.
++python_file = '$(subst ','"'"',$(PYTHON))'
++python_is_path = $(if $(word 2,$(PYTHON)),$(shell test -f $(python_file) && test -x $(python_file) && echo yes))
++python_cmd = $(if $(python_is_path),$(python_file),$(PYTHON)) $(PYTHON_ARGS)
+ 
+ .PHONY: all test unit integration fuzz lint template vectors clean bip-shrincs
+ 
+ all: test lint template vectors bip-shrincs
+ 
+ test:
+-	$(PYTHON) -m unittest discover -s tests -t . $(ARGS)
++	$(python_cmd) -m unittest discover -s tests -t . $(ARGS)
+ 
+ unit:
+-	$(PYTHON) -m unittest discover -s tests/unit -t . $(ARGS)
++	$(python_cmd) -m unittest discover -s tests/unit -t . $(ARGS)
+ 
+ integration:
+-	$(PYTHON) -m unittest discover -s tests/integration -t . $(ARGS)
++	$(python_cmd) -m unittest discover -s tests/integration -t . $(ARGS)
+ 
+ fuzz:
+-	$(PYTHON) -m unittest discover -s tests/fuzz -t . $(ARGS)
++	$(python_cmd) -m unittest discover -s tests/fuzz -t . $(ARGS)
+ 
+ lint:
+ 	$(MYPY) $(MYPY_TARGETS) --check-untyped-defs
+ 
+ template:
+-	$(PYTHON) -m tools.pydoc_insert
++	$(python_cmd) -m tools.pydoc_insert
+ 
+ vectors:
+-	$(PYTHON) -m tools.gen_test_vectors
++	$(python_cmd) -m tools.gen_test_vectors
+ 
+ clean:
+ 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
+@@ -40,4 +47,4 @@
+ 	rm -r bips/bip-XXXX/impl/meta
+ 	rm bips/bip-XXXX/impl/__init__.py
+ 	find bips/bip-XXXX -type d -name __pycache__ -prune -exec rm -rf {} +
+-	$(PYTHON) -m tools.rewrite_bip_links
++	$(python_cmd) -m tools.rewrite_bip_links

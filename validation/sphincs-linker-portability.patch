@@ -1,0 +1,85 @@
+diff --git a/tests/compat/sphincs_reference.py b/tests/compat/sphincs_reference.py
+index 95b95ac..43afe1d 100644
+--- a/tests/compat/sphincs_reference.py
++++ b/tests/compat/sphincs_reference.py
+@@ -1,8 +1,7 @@
+ # Build the SPHINCS+ reference implementation and bind to it with ctypes.
+ #
+ # The upstream repository is cloned into `third_party/sphincsplus` and compiled into a
+-# static library per parameter set, under `third_party/build`. Both are cached, and both
+-# are removed by `make clean`.
++# library per parameter set, under `third_party/build`. Both are cached locally.
+ #
+ # Two patches are applied to the upstream sources before compiling:
+ #
+@@ -50,12 +49,12 @@ FORS_INDEXES_FIPS205 = """\
+         }"""
+ 
+ class ReferenceUnavailable(Exception):
+-  """Git, a C compiler, or the upstream sources were unavailable, or a build failed."""
++  """The required tools or the pinned source were unavailable."""
+ 
+ def _run(argv: list[str]) -> None:
+   result = subprocess.run(argv, capture_output=True, text=True)
+   if result.returncode != 0:
+-    raise ReferenceUnavailable(f"{' '.join(argv)}\n{result.stderr}")
++    raise RuntimeError(f"{' '.join(argv)}\n{result.stderr}")
+ 
+ def _git(args: list[str]) -> str:
+   result = subprocess.run(["git", "-C", str(SOURCE), *args], capture_output=True, text=True)
+@@ -71,6 +70,8 @@ def _compiler() -> str:
+ 
+ def ensure_source() -> Path:
+   """Clone the pinned revision of the upstream repository, if it is not cached."""
++  if not shutil.which("git"):
++    raise ReferenceUnavailable("git not found")
+   if not (SOURCE / ".git").exists():
+     SOURCE.mkdir(parents=True, exist_ok=True)
+     _run(["git", "init", "-q", str(SOURCE)])
+@@ -93,14 +94,15 @@ def _patched_fors(build_dir: Path) -> Path:
+   """Copy `ref/fors.c` into the build directory with FIPS-205 FORS bit extraction."""
+   text = (SOURCE / "ref" / "fors.c").read_text()
+   if text.count(FORS_INDEXES_ORIGINAL) != 1:
+-    raise ReferenceUnavailable("ref/fors.c no longer contains the expected bit extraction")
++    raise RuntimeError("ref/fors.c no longer contains the expected bit extraction")
+   patched = build_dir / "fors.c"
+   patched.write_text(text.replace(FORS_INDEXES_ORIGINAL, FORS_INDEXES_FIPS205))
+   return patched
+ 
+ def _fingerprint(sources: list[Path], cc: str, params: str) -> str:
+   digest = hashlib.sha256()
+-  for part in [SPHINCS_REVISION.encode(), params.encode(), cc.encode(), SHIM.read_bytes()]:
++  for part in [SPHINCS_REVISION.encode(), params.encode(), cc.encode(),
++               Path(__file__).read_bytes(), SHIM.read_bytes()]:
+     digest.update(part + b"\0")
+   for path in sources:
+     digest.update(path.read_bytes() + b"\0")
+@@ -152,13 +154,15 @@ class Reference:
+     return self._verify(signature, len(signature), message, len(message), pk) == 0
+ 
+ def build(params: str) -> Reference:
+-  """Compile `params` into a static library and bind to it, reusing a cached build."""
++  """Link `params` into a shared library for ctypes, reusing a cached build."""
++  cc = _compiler()
++  if not shutil.which("ar"):
++    raise ReferenceUnavailable("ar not found")
+   tree = ensure_source()
+   ref = tree / "ref"
+   build_dir = BUILD / params
+   build_dir.mkdir(parents=True, exist_ok=True)
+ 
+-  cc = _compiler()
+   fors = _patched_fors(build_dir)
+   sources = [fors if name == "fors.c" else ref / name for name in SOURCES]
+   library = build_dir / "libspx.a"
+@@ -178,7 +182,6 @@ def build(params: str) -> Reference:
+     objects.append(obj)
+ 
+   _run(["ar", "rcs", str(library), *(str(obj) for obj in objects)])
+-  _run([cc, "-shared", "-o", str(shared), "-Wl,--whole-archive",
+-        str(library), "-Wl,--no-whole-archive"])
++  _run([cc, "-shared", "-o", str(shared), *(str(obj) for obj in objects)])
+   fingerprint.write_text(want)
+-  return Reference(str(shared))
+\ No newline at end of file
++  return Reference(str(shared))

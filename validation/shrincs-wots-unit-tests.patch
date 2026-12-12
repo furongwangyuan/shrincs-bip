@@ -1,0 +1,79 @@
+diff --git a/tests/unit/test_wots.py b/tests/unit/test_wots.py
+new file mode 100644
+index 0000000..687703a
+--- /dev/null
++++ b/tests/unit/test_wots.py
+@@ -0,0 +1,73 @@
++from hashlib import sha256
++import unittest
++
++from impl import shrincs
++
++
++SECRET_SEED = bytes(range(16))
++PUBLIC_SEED = bytes(range(16, 32))
++MESSAGE_DIGEST = sha256(b'SHRINCS WOTS+C counter verification').digest()
++
++
++class WotsCStructureVectorsTest(unittest.TestCase):
++  def test_shared_leaf_coordinates_use_structure_specific_keys(self) -> None:
++    # Each pair keeps the leaf coordinates fixed and varies only tree shape
++    # or depth. The expected keys come from the draft's byte-level hash inputs.
++    cases = (
++      (253, shrincs.FXMSS_SHAPE_UNBALANCED, 2, '32f65585a48926ff2a30fd559a8d82bb'),
++      (253, shrincs.FXMSS_SHAPE_BALANCED, 2, '08f7c162a73c82903ffbce519a1d6b01'),
++      (254, shrincs.FXMSS_SHAPE_UNBALANCED, 2, '4bd22b9906957649e8b6cb53d4ea2a52'),
++      (254, shrincs.FXMSS_SHAPE_UNBALANCED, 3, 'd78d3e2b4c14c3d535a32754efe8db3a'),
++    )
++    for height, shape, depth, expected_hex in cases:
++      with self.subTest(height=height, shape=shape, depth=depth):
++        expected = bytes.fromhex(expected_hex)
++        key = shrincs.fxmss_node(SECRET_SEED, 1, height, PUBLIC_SEED, shape, depth)
++        self.assertEqual(key, expected)
++
++        signature = shrincs.fxmss_sign(
++          MESSAGE_DIGEST, SECRET_SEED, 1, height, PUBLIC_SEED, shape, depth,
++        )
++        if isinstance(signature, shrincs.Err):
++          self.fail(f'fixture signing failed: {signature}')
++        wots_signature = signature[:2 + shrincs.WOTS_C_CHAINS_SIZE]
++        recovered = shrincs.wots_c_pubkey_from_sig(
++          wots_signature, MESSAGE_DIGEST, PUBLIC_SEED, height, 1,
++        )
++        self.assertEqual(recovered, expected)
++
++
++class WotsCGrindingVectorsTest(unittest.TestCase):
++  def test_signer_chooses_first_valid_counter(self) -> None:
++    expected = [int(digit, 16) for digit in '8baa1c0a8b713c97dfed967065a10876']
++    self.assertEqual(
++      shrincs.wots_c_grind_to_constant_sum(PUBLIC_SEED, MESSAGE_DIGEST, 253, 1),
++      (13, expected),
++    )
++    self.assertEqual(shrincs.wots_c_map_digest(PUBLIC_SEED, MESSAGE_DIGEST, 253, 1, 13), expected)
++    self.assertIsNotNone(shrincs.wots_c_map_digest(PUBLIC_SEED, MESSAGE_DIGEST, 253, 1, 65482))
++
++  def test_verifier_rejects_counter_with_wrong_sum(self) -> None:
++    for counter in (0, 12, 65535):
++      with self.subTest(counter=counter):
++        signature = counter.to_bytes(2, 'big') + bytes(shrincs.WOTS_C_CHAINS_SIZE)
++        self.assertIsNone(
++          shrincs.wots_c_pubkey_from_sig(signature, MESSAGE_DIGEST, PUBLIC_SEED, 253, 1),
++        )
++
++
++class WotsTwChecksumTest(unittest.TestCase):
++  def test_all_reachable_checksum_values_are_appended_in_big_endian_order(self) -> None:
++    for checksum in range(481):
++      full_digits, next_digit = divmod(480 - checksum, 15)
++      digits = [0] * 32
++      digits[:full_digits] = [15] * full_digits
++      if full_digits < 32:
++        digits[full_digits] = next_digit
++      checksum_digits = [int(digit, 16) for digit in f'{checksum:03x}']
++      for message_digits in (digits, digits[::-1]):
++        with self.subTest(checksum=checksum, first_digit=message_digits[0]):
++          message = bytes.fromhex(''.join(f'{digit:x}' for digit in message_digits))
++          expected = message_digits + checksum_digits
++          self.assertEqual(shrincs.wots_tw_message_to_indexes(message), expected)
++          self.assertEqual(shrincs.wots_tw_message_to_indexes_alt(message), expected)

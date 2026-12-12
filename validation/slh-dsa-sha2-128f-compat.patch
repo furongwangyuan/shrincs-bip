@@ -1,0 +1,159 @@
+diff --git a/tests/compat/nist_vectors.py b/tests/compat/nist_vectors.py
+index edefb96..3ff69a9 100644
+--- a/tests/compat/nist_vectors.py
++++ b/tests/compat/nist_vectors.py
+@@ -46,7 +46,7 @@ def key_material(sk: str, pk: str) -> KeyMaterial:
+   secret, public = bytes.fromhex(sk), bytes.fromhex(pk)
+   assert len(secret) == 4 * KEY_SIZE, len(secret)
+   assert len(public) == 2 * KEY_SIZE, len(public)
+-  assert public[:KEY_SIZE] == secret[2 * KEY_SIZE : 3 * KEY_SIZE]
++  assert public == secret[2 * KEY_SIZE : 4 * KEY_SIZE]
+   return KeyMaterial(secret[0:KEY_SIZE], secret[KEY_SIZE : 2 * KEY_SIZE],
+                      secret[2 * KEY_SIZE : 3 * KEY_SIZE], secret[3 * KEY_SIZE :])
+ 
+diff --git a/tests/compat/param_sets.py b/tests/compat/param_sets.py
+index b44b928..e1c194f 100644
+--- a/tests/compat/param_sets.py
++++ b/tests/compat/param_sets.py
+@@ -4,9 +4,11 @@
+ # so retargeting it means overwriting those constants (and the constants derived
+ # from them) for the duration of a test.
+ 
+-from contextlib import contextmanager
++from contextlib import contextmanager, nullcontext
+ from collections.abc import Iterator
+ from dataclasses import dataclass
++from hashlib import sha256
++from unittest.mock import patch
+ 
+ from impl import shrincs
+ from impl.shrincs import ceildiv
+@@ -77,10 +79,16 @@ SHA2_128S = ParameterSet("SLH-DSA-SHA2-128s", "sphincs-sha2-128s",
+ SHA2_128F = ParameterSet("SLH-DSA-SHA2-128f", "sphincs-sha2-128f",
+                          layers=22, height=3, fors_height=6, fors_count=33)
+ 
+-# Parameter sets compared against the SPHINCS+ reference implementation. SLH-DSA-SHA2-128f
+-# is absent because its 34-byte message digest needs two MGF1-SHA-256 blocks, and
+-# `H_msg_sl` produces one block. See `H_MSG_SL_BLOCK_BYTES` in the test.
+-COMPARABLE = (SHA2_128S,)
++COMPARABLE = (SHA2_128S, SHA2_128F)
++
++
++def multi_block_h_msg_sl(R: bytes, pk_seed: bytes, sl_root: bytes, message: bytes) -> bytes:
++  """Extend the FIPS 205 message digest only for the compatibility profiles that need it."""
++  seed = R + pk_seed + sha256(R + pk_seed + sl_root + message).digest()
++  size = shrincs.SPHX_DIGEST_PREFIX_SIZE
++  return b"".join(sha256(seed + i.to_bytes(4, "big")).digest()
++                  for i in range(ceildiv(size, 32)))[:size]
++
+ 
+ @contextmanager
+ def installed(params: ParameterSet) -> Iterator[None]:
+@@ -90,7 +98,10 @@ def installed(params: ParameterSet) -> Iterator[None]:
+   try:
+     for name, value in values.items():
+       setattr(shrincs, name, value)
+-    yield
++    hash_context = (patch.object(shrincs, "H_msg_sl", multi_block_h_msg_sl)
++                    if params.digest_size > 32 else nullcontext())
++    with hash_context:
++      yield
+   finally:
+     for name, value in saved.items():
+       setattr(shrincs, name, value)
+\ No newline at end of file
+diff --git a/tests/compat/test_slh_dsa_compat.py b/tests/compat/test_slh_dsa_compat.py
+index 2ff00d8..7d24402 100644
+--- a/tests/compat/test_slh_dsa_compat.py
++++ b/tests/compat/test_slh_dsa_compat.py
+@@ -4,7 +4,7 @@
+ #
+ #   * The NIST ACVP test vectors for SLH-DSA, checked against the SHRINCS stateless
+ #     key generation, signing, and verification for the SHA2 category 1 parameter sets.
+-#   * The SPHINCS+ reference implementation, compiled as a static library and called
++#   * The SPHINCS+ reference implementation, linked as a shared library and called
+ #     through ctypes, checked for byte-for-byte equality of keys, signatures, and
+ #     verification results over pseudo-random inputs.
+ #
+@@ -12,21 +12,21 @@
+ # C compiler is unavailable. Everything they download or build is cached under
+ # `third_party`, which `make clean` removes.
+ #
+-# Two things are out of reach, for reasons that are properties of the SHRINCS API rather
+-# than of the test:
++# The scope excludes the following interfaces:
+ #
+ #   * The ACVP groups using the internal interface, and those using pre-hashing.
+ #     `slh_dsa_sign` and `slh_dsa_verify` always hash the context-prefixed message
+ #     `0x00 || len(ctx) || ctx || M`, which is FIPS-205 Algorithm 22 and 24. The internal
+ #     interface signs `M` unprefixed, and the pre-hash interface uses a domain separator
+ #     of one.
+-#   * SLH-DSA-SHA2-128f, for signing and verification. `H_msg_sl` produces one MGF1-SHA-256
+-#     block, so it agrees with FIPS-205 only while the digest fits in 32 bytes, and 128f's
+-#     digest is 34.
++
+ 
+ import unittest
+ from typing import ClassVar
+ 
++if not __debug__:
++  raise RuntimeError("Compatibility checks require assertions. Disable -O and PYTHONOPTIMIZE.")
++
+ from impl import shrincs
+ from impl.shrincs import Err
+ from tests.compat import nist_vectors, param_sets, sphincs_reference
+@@ -35,10 +35,6 @@ from tests.fuzz.fuzz_case import fuzz, rand_bytes
+ # The stateful component is irrelevant here; depth 0 keeps `shrincs_keygen` cheap.
+ SF_STRUCTURE = bytes([shrincs.FXMSS_SHAPE_UNBALANCED, 0])
+ 
+-# The output length of `H_msg_sl`, and thus the largest FIPS-205 message digest it can
+-# produce. A parameter set needing more cannot be signed or verified compatibly.
+-H_MSG_SL_BLOCK_BYTES = 32
+-
+ class NistVectorTest(unittest.TestCase):
+   """The SHRINCS stateless path against the official NIST ACVP test vectors."""
+ 
+@@ -54,28 +50,25 @@ class NistVectorTest(unittest.TestCase):
+       with self.subTest(parameterSet=params.name), param_sets.installed(params):
+         self.check_keygen(params)
+ 
+-        # Key generation never reaches `H_msg_sl`, so it is checked for every parameter
+-        # set; signing and verification are not, once the digest outgrows one block.
+-        if params.digest_size <= H_MSG_SL_BLOCK_BYTES:
+-          self.check_signing(params)
+-          self.check_verification(params)
++        self.check_signing(params)
++        self.check_verification(params)
+ 
+   def check_keygen(self, params: param_sets.ParameterSet) -> None:
+     vectors = nist_vectors.keygen_vectors(params.name)
+-    self.assertGreater(len(vectors), 0)
++    self.assertEqual(len(vectors), 10)
+     for vector in vectors:
+       with self.subTest(tcId=vector.tc_id):
+         keypair = shrincs.shrincs_keygen(vector.seed, SF_STRUCTURE)
+         assert not isinstance(keypair, Err), keypair
+         seckey, pubkey = keypair
+-        self.assertEqual(pubkey[:16], vector.pk[:16])
+-        self.assertEqual(seckey[48:64], vector.pk[16:32])
++        self.assertEqual(pubkey[:32], vector.pk)
++        self.assertEqual(seckey[32:64], vector.pk)
+ 
+   def check_signing(self, params: param_sets.ParameterSet) -> None:
+     self.assertEqual(nist_vectors.excluded("sigGen", params.name),
+                      {("external", "preHash"), ("internal", "none")})
+     vectors = nist_vectors.sign_vectors(params.name)
+-    self.assertGreater(len(vectors), 0)
++    self.assertEqual(len(vectors), 14)
+     for vector in vectors:
+       with self.subTest(tcId=vector.tc_id, deterministic=vector.deterministic):
+         self.assertEqual(len(vector.signature), params.signature_size)
+@@ -91,7 +84,7 @@ class NistVectorTest(unittest.TestCase):
+     self.assertEqual(nist_vectors.excluded("sigVer", params.name),
+                      {("external", "preHash"), ("internal", "none")})
+     vectors = nist_vectors.verify_vectors(params.name)
+-    self.assertGreater(len(vectors), 0)
++    self.assertEqual(len(vectors), 14)
+     for vector in vectors:
+       with self.subTest(tcId=vector.tc_id, expected=vector.passed):
+         self.assertEqual(
